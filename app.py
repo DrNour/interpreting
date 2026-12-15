@@ -1,3 +1,4 @@
+import json
 import queue
 import time
 
@@ -15,6 +16,14 @@ st.caption("Near-simultaneous Arabic ↔ English interpretation with local Whisp
 
 if "turns" not in st.session_state:
     st.session_state.turns = []
+if "support_notes" not in st.session_state:
+    st.session_state.support_notes = {
+        "dates": [],
+        "names": [],
+        "numbers": [],
+        "terms": [],
+        "key_points": [],
+    }
 
 class AudioProcessor(AudioProcessorBase):
     def __init__(self):
@@ -103,6 +112,52 @@ NEW UTTERANCE:
         raise ValueError("Ollama returned no interpretation.") from exc
 
 
+
+def extract_support_notes(text, model, ollama_url):
+    """Extract factual interpreter aids without changing the spoken interpretation."""
+    prompt = f"""Extract interpreter support information from this utterance.
+Do not infer or invent facts. Return valid JSON only with exactly these keys:
+{{
+  "dates": [],
+  "names": [],
+  "numbers": [],
+  "terms": [],
+  "key_points": []
+}}
+Include only information explicitly present in the utterance. Keep names,
+dates, numbers, and terms exactly as spoken when possible. Key points should
+be short factual phrases.
+
+UTTERANCE:
+{text}"""
+    response = requests.post(
+        f"{ollama_url.rstrip('/')}/chat/completions",
+        headers={"Content-Type": "application/json"},
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "You are a precise interpreter aide."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.0,
+            "stream": False,
+        },
+        timeout=120,
+    )
+    response.raise_for_status()
+    raw = response.json()["choices"][0]["message"]["content"].strip()
+    parsed = json.loads(raw)
+    keys = ("dates", "names", "numbers", "terms", "key_points")
+    return {key: [str(item) for item in parsed.get(key, [])] for key in keys}
+
+
+def merge_support_notes(existing, new):
+    for key in existing:
+        for item in new.get(key, []):
+            if item and item not in existing[key]:
+                existing[key].append(item)
+    return existing
+
 with st.sidebar:
     st.header("Local settings")
     direction = st.radio(
@@ -119,9 +174,17 @@ with st.sidebar:
     ollama_url = st.text_input("Ollama URL", "http://localhost:11434/v1")
     chunk_seconds = st.slider("Interpretation chunk length (seconds)", 1.0, 5.0, 2.0, 0.5)
     context_turns = st.slider("Context turns", 0, 6, 3)
+    support_mode = st.checkbox(
+        "Interpreter support mode",
+        value=True,
+        help="Extract dates, names, numbers, terms, and key points into a live aide panel.",
+    )
 
     if st.button("Clear interpretation log"):
         st.session_state.turns = []
+        st.session_state.support_notes = {
+            "dates": [], "names": [], "numbers": [], "terms": [], "key_points": []
+        }
         st.rerun()
 
 source_language = "ar" if direction.startswith("Arabic") else "en"
@@ -142,6 +205,7 @@ ctx = webrtc_streamer(
 if ctx.state.playing and ctx.audio_processor:
     st.success("Listening and interpreting locally…")
     live_text = st.empty()
+    support_panel = st.empty()
     pending_audio = np.empty(0, dtype=np.float32)
     required_samples = int(chunk_seconds * 16000)
 
@@ -177,6 +241,15 @@ if ctx.state.playing and ctx.audio_processor:
                     st.session_state.turns.append(
                         {"source": transcript, "target": result}
                     )
+                    if support_mode:
+                        support = extract_support_notes(transcript, ollama_model, ollama_url)
+                        st.session_state.support_notes = merge_support_notes(
+                            st.session_state.support_notes, support
+                        )
+                        support_panel.info(
+                            "Interpreter support\n\n"
+                            + json.dumps(st.session_state.support_notes, ensure_ascii=False, indent=2)
+                        )
                     live_text.markdown(
                         f"**Transcript:** {transcript}\n\n"
                         f"**Interpretation:** {result}"
@@ -188,6 +261,14 @@ if ctx.state.playing and ctx.audio_processor:
             time.sleep(0.05)
 
 st.divider()
+if support_mode:
+    st.subheader("Interpreter support board")
+    st.caption(
+        "Local AI-extracted prompts for dates, names, numbers, terms, and key points. "
+        "Verify them before relying on them."
+    )
+    st.json(st.session_state.support_notes)
+
 st.subheader("Interpretation log")
 if st.session_state.turns:
     for index, turn in enumerate(st.session_state.turns, start=1):
