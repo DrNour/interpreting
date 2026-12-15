@@ -32,3 +32,21 @@ streamlit run app.py
 Open the local Streamlit URL and allow microphone access.
 
 This is near-simultaneous chunked interpretation. It processes short audio windows rather than producing a word-by-word simultaneous stream.
+
+
+## Real-life audio routing
+
+The app only receives audio from the browser's selected microphone.
+
+- **In-person interpreting:** use a USB boundary microphone or a close microphone positioned near the speaker.
+- **Online interpreting:** route the meeting audio to a virtual recording device such as VB-CABLE or Voicemeeter, and select that device as the browser microphone. Route the same meeting audio to the interpreter's headphones as well.
+- The app cannot hear audio that exists only inside the interpreter's headphones unless that signal is routed into the browser microphone.
+
+## Detection and support modes
+
+The app uses voice-energy detection and ends a phrase after configurable silence. It has two mutually exclusive modes:
+
+- **Interpretation:** transcribes completed phrases and sends them to local Ollama.
+- **Interpreter support:** transcribes completed phrases and quickly extracts dates, names, and numbers without an additional AI call.
+
+Use the manual cue box for information that should remain visible during the assignment.

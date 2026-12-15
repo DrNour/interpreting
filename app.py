@@ -25,6 +25,8 @@ if "support_notes" not in st.session_state:
         "terms": [],
         "key_points": [],
     }
+if "manual_notes" not in st.session_state:
+    st.session_state.manual_notes = []
 
 class AudioProcessor(AudioProcessorBase):
     def __init__(self):
@@ -232,14 +234,54 @@ with st.sidebar:
         help="Only one mode is active at a time.",
     )
     support_mode = mode == "Interpreter support"
-    chunk_seconds = st.slider("Audio chunk length (seconds)", 1.0, 5.0, 2.5, 0.5)
+
+    st.subheader("Audio detection")
+    vad_threshold = st.slider(
+        "Voice threshold",
+        min_value=0.001,
+        max_value=0.100,
+        value=0.010,
+        step=0.001,
+        format="%.3f",
+        help="Increase this in a noisy room; decrease it if speech is missed.",
+    )
+    silence_seconds = st.slider(
+        "End phrase after silence (seconds)",
+        0.2,
+        2.0,
+        0.7,
+        0.1,
+    )
+    max_phrase_seconds = st.slider(
+        "Maximum phrase length (seconds)",
+        2.0,
+        12.0,
+        6.0,
+        0.5,
+    )
     context_turns = st.slider("Context turns", 0, 6, 3)
+
+    with st.expander("Audio routing for real-life use"):
+        st.markdown(
+            "The browser receives its selected microphone. For an in-person event, "
+            "use a USB boundary microphone near the speaker. For Zoom or Teams, "
+            "route meeting audio to a virtual recording device such as VB-CABLE "
+            "or Voicemeeter, then select that device as the browser microphone."
+        )
+
+    manual_note = st.text_input(
+        "Add a manual cue",
+        placeholder="e.g., verify the minister's name",
+    )
+    if st.button("Save manual cue") and manual_note.strip():
+        st.session_state.manual_notes.append(manual_note.strip())
 
     if st.button("Clear interpretation log"):
         st.session_state.turns = []
         st.session_state.support_notes = {
             "dates": [], "names": [], "numbers": [], "terms": [], "key_points": []
         }
+        st.session_state.manual_notes = []
         st.rerun()
 
 source_language = "ar" if direction.startswith("Arabic") else "en"
@@ -262,7 +304,11 @@ if ctx.state.playing and ctx.audio_processor:
     live_text = st.empty()
     support_panel = st.empty()
     pending_audio = np.empty(0, dtype=np.float32)
-    required_samples = int(chunk_seconds * 16000)
+    speech_buffer = []
+    silence_samples = 0
+    frame_samples = int(0.10 * 16000)
+    required_silence = int(silence_seconds * 16000)
+    maximum_phrase = int(max_phrase_seconds * 16000)
 
     while ctx.state.playing:
         received = False
@@ -275,46 +321,77 @@ if ctx.state.playing and ctx.audio_processor:
             except queue.Empty:
                 break
 
-        if len(pending_audio) >= required_samples:
-            audio_chunk = pending_audio[:required_samples]
-            pending_audio = pending_audio[required_samples:]
+        while len(pending_audio) >= frame_samples:
+            frame = pending_audio[:frame_samples]
+            pending_audio = pending_audio[frame_samples:]
+            energy = float(np.sqrt(np.mean(np.square(frame))) + 1e-12)
+            speaking = energy >= vad_threshold
 
-            try:
-                transcript = transcribe(audio_chunk, whisper_size, source_language)
-                if transcript:
-                    if support_mode:
-                        st.session_state.support_notes = merge_support_notes(
-                            st.session_state.support_notes, quick_support_notes(transcript)
-                        )
-                        support_panel.info(
-                            "Interpreter support\n\n"
-                            + json.dumps(st.session_state.support_notes, ensure_ascii=False, indent=2)
-                        )
-                        live_text.markdown(
-                            f"**Detected utterance:** {transcript}\n\n"
-                            "Interpretation is paused while Interpreter support mode is active."
-                        )
-                    else:
-                        context = "\n".join(
-                            f"Source: {turn['source']} | Interpretation: {turn['target']}"
-                            for turn in st.session_state.turns[-context_turns:]
-                        )
-                        result = interpret(
-                            transcript,
-                            direction,
-                            ollama_model,
-                            ollama_url,
-                            context,
-                        )
-                        st.session_state.turns.append(
-                            {"source": transcript, "target": result}
-                        )
-                        live_text.markdown(
-                            f"**Transcript:** {transcript}\n\n"
-                            f"**Interpretation:** {result}"
-                        )
-            except Exception as exc:
-                live_text.error(f"Local interpretation error: {exc}")
+            if speaking:
+                speech_buffer.append(frame)
+                silence_samples = 0
+            elif speech_buffer:
+                speech_buffer.append(frame)
+                silence_samples += len(frame)
+
+            phrase_length = sum(len(item) for item in speech_buffer)
+            phrase_finished = (
+                speech_buffer
+                and silence_samples >= required_silence
+            ) or (
+                speech_buffer
+                and phrase_length >= maximum_phrase
+            )
+
+            if phrase_finished:
+                audio_chunk = np.concatenate(speech_buffer)
+                speech_buffer = []
+                silence_samples = 0
+
+                if len(audio_chunk) < int(0.35 * 16000):
+                    continue
+
+                try:
+                    transcript = transcribe(audio_chunk, whisper_size, source_language)
+                    if transcript:
+                        if support_mode:
+                            st.session_state.support_notes = merge_support_notes(
+                                st.session_state.support_notes,
+                                quick_support_notes(transcript),
+                            )
+                            support_panel.info(
+                                "Interpreter support\n\n"
+                                + json.dumps(
+                                    st.session_state.support_notes,
+                                    ensure_ascii=False,
+                                    indent=2,
+                                )
+                            )
+                            live_text.markdown(
+                                f"**Detected utterance:** {transcript}\n\n"
+                                "Interpretation is paused while Interpreter support mode is active."
+                            )
+                        else:
+                            context = "\n".join(
+                                f"Source: {turn['source']} | Interpretation: {turn['target']}"
+                                for turn in st.session_state.turns[-context_turns:]
+                            )
+                            result = interpret(
+                                transcript,
+                                direction,
+                                ollama_model,
+                                ollama_url,
+                                context,
+                            )
+                            st.session_state.turns.append(
+                                {"source": transcript, "target": result}
+                            )
+                            live_text.markdown(
+                                f"**Transcript:** {transcript}\n\n"
+                                f"**Interpretation:** {result}"
+                            )
+                except Exception as exc:
+                    live_text.error(f"Local interpretation error: {exc}")
 
         if not received:
             time.sleep(0.05)
@@ -323,10 +400,26 @@ st.divider()
 if support_mode:
     st.subheader("Interpreter support board")
     st.caption(
-        "Local AI-extracted prompts for dates, names, numbers, terms, and key points. "
-        "Verify them before relying on them."
+        "Fast local cues from detected speech. Verify names, dates, and numbers before relying on them."
     )
     st.json(st.session_state.support_notes)
+    if st.session_state.manual_notes:
+        st.subheader("Manual cues")
+        for note in st.session_state.manual_notes:
+            st.markdown(f"- {note}")
+    st.download_button(
+        "Download support board",
+        json.dumps(
+            {
+                "automatic_cues": st.session_state.support_notes,
+                "manual_cues": st.session_state.manual_notes,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ).encode("utf-8"),
+        "interpreter_support_board.json",
+        "application/json",
+    )
 
 st.subheader("Interpretation log")
 if st.session_state.turns:
