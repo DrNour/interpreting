@@ -197,14 +197,14 @@ with st.sidebar:
     )
     ollama_model = st.text_input("Ollama model", "qwen2.5:7b")
     ollama_url = st.text_input("Ollama URL", "http://localhost:11434/v1")
-    chunk_seconds = st.slider("Interpretation chunk length (seconds)", 1.0, 5.0, 2.5, 0.5)
-    support_ai_every = st.slider("AI support refresh (chunks)", 3, 12, 6, 1)
-    context_turns = st.slider("Context turns", 0, 6, 3)
-    support_mode = st.checkbox(
-        "Interpreter support mode",
-        value=True,
-        help="Extract dates, names, numbers, terms, and key points into a live aide panel.",
+    mode = st.radio(
+        "Mode",
+        ["Interpretation", "Interpreter support"],
+        help="Only one mode is active at a time.",
     )
+    support_mode = mode == "Interpreter support"
+    chunk_seconds = st.slider("Audio chunk length (seconds)", 1.0, 5.0, 2.5, 0.5)
+    context_turns = st.slider("Context turns", 0, 6, 3)
 
     if st.button("Clear interpretation log"):
         st.session_state.turns = []
@@ -233,7 +233,6 @@ if ctx.state.playing and ctx.audio_processor:
     live_text = st.empty()
     support_panel = st.empty()
     pending_audio = np.empty(0, dtype=np.float32)
-    chunks_processed = 0
     required_samples = int(chunk_seconds * 16000)
 
     while ctx.state.playing:
@@ -254,38 +253,37 @@ if ctx.state.playing and ctx.audio_processor:
             try:
                 transcript = transcribe(audio_chunk, whisper_size, source_language)
                 if transcript:
-                    chunks_processed += 1
-                    context = "\n".join(
-                        f"Source: {turn['source']} | Interpretation: {turn['target']}"
-                        for turn in st.session_state.turns[-context_turns:]
-                    )
-                    result = interpret(
-                        transcript,
-                        direction,
-                        ollama_model,
-                        ollama_url,
-                        context,
-                    )
-                    st.session_state.turns.append(
-                        {"source": transcript, "target": result}
-                    )
                     if support_mode:
                         st.session_state.support_notes = merge_support_notes(
                             st.session_state.support_notes, quick_support_notes(transcript)
                         )
-                        if chunks_processed % support_ai_every == 0:
-                            support = extract_support_notes(transcript, ollama_model, ollama_url)
-                            st.session_state.support_notes = merge_support_notes(
-                                st.session_state.support_notes, support
-                            )
                         support_panel.info(
                             "Interpreter support\n\n"
                             + json.dumps(st.session_state.support_notes, ensure_ascii=False, indent=2)
                         )
-                    live_text.markdown(
-                        f"**Transcript:** {transcript}\n\n"
-                        f"**Interpretation:** {result}"
-                    )
+                        live_text.markdown(
+                            f"**Detected utterance:** {transcript}\n\n"
+                            "Interpretation is paused while Interpreter support mode is active."
+                        )
+                    else:
+                        context = "\n".join(
+                            f"Source: {turn['source']} | Interpretation: {turn['target']}"
+                            for turn in st.session_state.turns[-context_turns:]
+                        )
+                        result = interpret(
+                            transcript,
+                            direction,
+                            ollama_model,
+                            ollama_url,
+                            context,
+                        )
+                        st.session_state.turns.append(
+                            {"source": transcript, "target": result}
+                        )
+                        live_text.markdown(
+                            f"**Transcript:** {transcript}\n\n"
+                            f"**Interpretation:** {result}"
+                        )
             except Exception as exc:
                 live_text.error(f"Local interpretation error: {exc}")
 
