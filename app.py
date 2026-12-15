@@ -74,6 +74,46 @@ def transcribe(audio, model_size, source_language):
     return " ".join(segment.text.strip() for segment in segments).strip()
 
 
+def ollama_chat(messages, model, ollama_url, temperature=0.2):
+    """Call Ollama through OpenAI compatibility, then fall back to native API."""
+    base = ollama_url.rstrip("/")
+    openai_base = base[:-3] if base.endswith("/v1") else base
+
+    openai_response = requests.post(
+        f"{base}/chat/completions",
+        headers={"Content-Type": "application/json"},
+        json={
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": False,
+        },
+        timeout=120,
+    )
+    if openai_response.ok:
+        try:
+            return openai_response.json()["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("Ollama returned no usable OpenAI-compatible response.") from exc
+
+    native_response = requests.post(
+        f"{openai_base}/api/chat",
+        headers={"Content-Type": "application/json"},
+        json={
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": temperature},
+        },
+        timeout=120,
+    )
+    native_response.raise_for_status()
+    try:
+        return native_response.json()["message"]["content"].strip()
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Ollama returned no usable native response.") from exc
+
+
 def interpret(text, direction, model, ollama_url, context):
     prompt = f"""You are a professional simultaneous conference interpreter.
 
@@ -89,29 +129,18 @@ PREVIOUS CONTEXT:
 NEW UTTERANCE:
 {text}"""
 
-    response = requests.post(
-        f"{ollama_url.rstrip('/')}/chat/completions",
-        headers={"Content-Type": "application/json"},
-        json={
-            "model": model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "You are a precise professional interpreter.",
-                },
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.2,
-            "stream": False,
-        },
-        timeout=120,
+    return ollama_chat(
+        [
+            {
+                "role": "system",
+                "content": "You are a precise professional interpreter.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        model,
+        ollama_url,
+        temperature=0.2,
     )
-    response.raise_for_status()
-    try:
-        return response.json()["choices"][0]["message"]["content"].strip()
-    except (KeyError, IndexError, TypeError) as exc:
-        raise ValueError("Ollama returned no interpretation.") from exc
-
 
 
 def quick_support_notes(text):
