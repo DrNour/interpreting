@@ -32,7 +32,7 @@ if errorlevel 1 (
 
 start "Ollama" /min cmd /c "ollama serve"
 timeout /t 3 /nobreak >nul
-ollama show qwen2.5:14b >nul 2>nul
+ollama show llama3.1:8b >nul 2>nul
 if errorlevel 1 (
     echo Downloading qwen2.5:14b...
     ollama pull qwen2.5:14b

@@ -224,8 +224,8 @@ with st.sidebar:
         index=1,
         help="Use base or tiny for lower latency on CPU.",
     )
-    ollama_model = st.text_input("Ollama model", "qwen2.5:7b")
-    ollama_url = st.text_input("Ollama URL", "http://localhost:11434/v1")
+    ollama_model = st.text_input("Ollama model", "llama3.1:8b")
+    ollama_url = st.text_input("Ollama URL", "http://127.0.0.1:11434/v1")
     mode = st.radio(
         "Mode",
         ["Interpretation", "Interpreter support"],
