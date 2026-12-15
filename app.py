@@ -1,5 +1,6 @@
 import json
 import queue
+import re
 import time
 
 import numpy as np
@@ -113,6 +114,30 @@ NEW UTTERANCE:
 
 
 
+def quick_support_notes(text):
+    """Extract low-cost factual cues without another model request."""
+    dates = re.findall(
+        r"\b(?:\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}|"
+        r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+        r"\s+\d{1,2}(?:,\s*\d{4})?)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    numbers = re.findall(r"(?<![A-Za-z])[-+]?\d+(?:[.,]\d+)?%?", text)
+    english_names = re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", text)
+    arabic_names = re.findall(
+        r"(?:السيد|السيدة|الدكتور|الدكتورة|الأستاذ|الرئيس|الشيخ)\s+[^،.!؟]+",
+        text,
+    )
+    return {
+        "dates": list(dict.fromkeys(dates)),
+        "names": list(dict.fromkeys(english_names + arabic_names)),
+        "numbers": list(dict.fromkeys(numbers)),
+        "terms": [],
+        "key_points": [],
+    }
+
+
 def extract_support_notes(text, model, ollama_url):
     """Extract factual interpreter aids without changing the spoken interpretation."""
     prompt = f"""Extract interpreter support information from this utterance.
@@ -167,12 +192,13 @@ with st.sidebar:
     whisper_size = st.selectbox(
         "Whisper model",
         ["tiny", "base", "small"],
-        index=2,
+        index=1,
         help="Use base or tiny for lower latency on CPU.",
     )
-    ollama_model = st.text_input("Ollama model", "qwen2.5:14b")
+    ollama_model = st.text_input("Ollama model", "qwen2.5:7b")
     ollama_url = st.text_input("Ollama URL", "http://localhost:11434/v1")
-    chunk_seconds = st.slider("Interpretation chunk length (seconds)", 1.0, 5.0, 2.0, 0.5)
+    chunk_seconds = st.slider("Interpretation chunk length (seconds)", 1.0, 5.0, 2.5, 0.5)
+    support_ai_every = st.slider("AI support refresh (chunks)", 3, 12, 6, 1)
     context_turns = st.slider("Context turns", 0, 6, 3)
     support_mode = st.checkbox(
         "Interpreter support mode",
@@ -207,6 +233,7 @@ if ctx.state.playing and ctx.audio_processor:
     live_text = st.empty()
     support_panel = st.empty()
     pending_audio = np.empty(0, dtype=np.float32)
+    chunks_processed = 0
     required_samples = int(chunk_seconds * 16000)
 
     while ctx.state.playing:
@@ -227,6 +254,7 @@ if ctx.state.playing and ctx.audio_processor:
             try:
                 transcript = transcribe(audio_chunk, whisper_size, source_language)
                 if transcript:
+                    chunks_processed += 1
                     context = "\n".join(
                         f"Source: {turn['source']} | Interpretation: {turn['target']}"
                         for turn in st.session_state.turns[-context_turns:]
@@ -242,10 +270,14 @@ if ctx.state.playing and ctx.audio_processor:
                         {"source": transcript, "target": result}
                     )
                     if support_mode:
-                        support = extract_support_notes(transcript, ollama_model, ollama_url)
                         st.session_state.support_notes = merge_support_notes(
-                            st.session_state.support_notes, support
+                            st.session_state.support_notes, quick_support_notes(transcript)
                         )
+                        if chunks_processed % support_ai_every == 0:
+                            support = extract_support_notes(transcript, ollama_model, ollama_url)
+                            st.session_state.support_notes = merge_support_notes(
+                                st.session_state.support_notes, support
+                            )
                         support_panel.info(
                             "Interpreter support\n\n"
                             + json.dumps(st.session_state.support_notes, ensure_ascii=False, indent=2)
